@@ -362,15 +362,23 @@ export class EvolutionSessionManager implements WhatsappProvider {
       phoneNumber: null,
     };
 
-    await this.store.save({
-      accountId,
-      remoteInstanceId,
-      remoteInstanceName,
-      instanceToken,
-      webhookSecret,
-      status: 'PENDING',
-      phoneNumber: null,
-    });
+    try {
+      await this.store.save({
+        accountId,
+        remoteInstanceId,
+        remoteInstanceName,
+        instanceToken,
+        webhookSecret,
+        status: 'PENDING',
+        phoneNumber: null,
+      });
+    } catch (error) {
+      // A instância foi criada no gateway mas não ficou utilizável aqui
+      // (sem o token guardado, nenhuma chamada futura funciona): apaga a
+      // instância órfã para não deixar lixo no gateway.
+      await this.deleteRemote(config, row).catch(() => undefined);
+      throw error;
+    }
 
     return row;
   }
