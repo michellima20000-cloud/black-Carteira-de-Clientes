@@ -71,10 +71,18 @@ export async function ensureWhatsappConfigSchema(database: DatabaseClient): Prom
 
   await run(
     'fk_whatsapp_sessions',
-    `ALTER TABLE "whatsapp_sessions"
-      ADD CONSTRAINT "whatsapp_sessions_accountId_fkey"
-      FOREIGN KEY ("accountId") REFERENCES "accounts"("id")
-      ON DELETE CASCADE ON UPDATE CASCADE;`,
+    `DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'whatsapp_sessions_accountId_fkey'
+      ) THEN
+        ALTER TABLE "whatsapp_sessions"
+          ADD CONSTRAINT "whatsapp_sessions_accountId_fkey"
+          FOREIGN KEY ("accountId") REFERENCES "accounts"("id")
+          ON DELETE CASCADE ON UPDATE CASCADE;
+      END IF;
+    END
+    $$;`,
   );
 
   await run(
@@ -105,10 +113,18 @@ export async function ensureWhatsappConfigSchema(database: DatabaseClient): Prom
 
   await run(
     'fk_whatsapp_configs',
-    `ALTER TABLE "whatsapp_configs"
-      ADD CONSTRAINT "whatsapp_configs_accountId_fkey"
-      FOREIGN KEY ("accountId") REFERENCES "accounts"("id")
-      ON DELETE CASCADE ON UPDATE CASCADE;`,
+    `DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'whatsapp_configs_accountId_fkey'
+      ) THEN
+        ALTER TABLE "whatsapp_configs"
+          ADD CONSTRAINT "whatsapp_configs_accountId_fkey"
+          FOREIGN KEY ("accountId") REFERENCES "accounts"("id")
+          ON DELETE CASCADE ON UPDATE CASCADE;
+      END IF;
+    END
+    $$;`,
   );
 
   // Instâncias do gateway Evolution Go (provedor alternativo de WhatsApp).
@@ -148,10 +164,18 @@ export async function ensureWhatsappConfigSchema(database: DatabaseClient): Prom
 
   await run(
     'fk_evolution_instances',
-    `ALTER TABLE "evolution_instances"
-      ADD CONSTRAINT "evolution_instances_accountId_fkey"
-      FOREIGN KEY ("accountId") REFERENCES "accounts"("id")
-      ON DELETE CASCADE ON UPDATE CASCADE;`,
+    `DO $$
+    BEGIN
+      IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'evolution_instances_accountId_fkey'
+      ) THEN
+        ALTER TABLE "evolution_instances"
+          ADD CONSTRAINT "evolution_instances_accountId_fkey"
+          FOREIGN KEY ("accountId") REFERENCES "accounts"("id")
+          ON DELETE CASCADE ON UPDATE CASCADE;
+      END IF;
+    END
+    $$;`,
   );
 
   lastStatus = {
