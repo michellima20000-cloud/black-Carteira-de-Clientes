@@ -23,42 +23,12 @@ nenhuma tela muda ao trocar de provedor.
 ## 1. Subir o gateway Evolution Go
 
 O gateway oficial (`evoapicloud/evolution-go`) é um container Go que precisa
-de Postgres para guardar a sessão do WhatsApp. Um exemplo mínimo:
+de Postgres para guardar a sessão do WhatsApp. Um exemplo pronto está em
+[`docs/evolution/docker-compose.yml`](./evolution/docker-compose.yml):
 
-```yaml
-services:
-  evolution:
-    image: evoapicloud/evolution-go:latest
-    restart: unless-stopped
-    ports:
-      - '8080:8080'
-    environment:
-      SERVER_URL: http://0.0.0.0:8080
-      SERVER_PORT: '8080'
-      AUTHENTICATION_API_KEY: ${EVOLUTION_GLOBAL_API_KEY}
-      DATABASE_ENABLED: 'true'
-      DATABASE_CONNECTION_URI: postgresql://evolution:senha@postgres:5432/evolution
-      DATABASE_CONNECTION_NAME: evolution
-      # Grava os arquivos da sessão em disco persistente
-      STORE_MESSAGES: 'false'
-    volumes:
-      - evolution-data:/evolution
-    depends_on:
-      - postgres
-
-  postgres:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: evolution
-      POSTGRES_PASSWORD: senha
-      POSTGRES_DB: evolution
-    volumes:
-      - evolution-db:/var/lib/postgresql/data
-
-volumes:
-  evolution-data:
-  evolution-db:
+```bash
+cd docs/evolution
+EVOLUTION_GLOBAL_API_KEY=$(openssl rand -hex 24) docker compose up -d
 ```
 
 Depois de subir, confira:
