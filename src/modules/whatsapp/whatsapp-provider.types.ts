@@ -39,7 +39,15 @@ export interface QrSessionState {
   lastDisconnect: { code: number | null; reason: string | null; at: string } | null;
   /** Quando o QR Code atual foi gerado (para saber há quanto tempo espera). */
   qrGeneratedAt: string | null;
+  /** Últimos eventos da sessão (diagnóstico passo a passo). */
+  events?: SessionEvent[];
   updatedAt: string;
+}
+
+export interface SessionEvent {
+  at: string;
+  event: string;
+  detail: string | null;
 }
 
 export type WhatsappProviderName = 'baileys' | 'evolution';

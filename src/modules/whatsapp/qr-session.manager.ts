@@ -6,6 +6,7 @@ import { WhatsappSessionStore, type WhatsappSessionRow } from './qr-session.stor
 import { isUsableBaileysCreds } from './qr-session.store';
 import type {
   QrSessionState,
+  SessionEvent,
   WhatsappProvider,
 } from './whatsapp-provider.types';
 
@@ -142,6 +143,8 @@ export class WhatsappSessionManager implements WhatsappProvider {
 
   private readonly sessions = new Map<string, SessionRuntime>();
   private readonly states = new Map<string, QrSessionState>();
+  /** Últimos eventos da sessão por conta — diagnóstico passo a passo. */
+  private readonly events = new Map<string, SessionEvent[]>();
   private readonly reconnectTimers = new Map<string, NodeJS.Timeout>();
   private readonly disconnecting = new Set<string>();
   private storageAvailable = true;
@@ -164,14 +167,15 @@ export class WhatsappSessionManager implements WhatsappProvider {
   }
 
   getState(accountId: string): QrSessionState {
-    return (
+    const state =
       this.sessions.get(accountId)?.state ??
       this.states.get(accountId) ??
       emptyQrSessionState(
         this.storageAvailable ? 'ok' : 'unavailable',
         this.storageError,
-      )
-    );
+      );
+
+    return { ...state, events: this.events.get(accountId) ?? [] };
   }
 
   isConnected(accountId: string): boolean {
@@ -306,6 +310,7 @@ export class WhatsappSessionManager implements WhatsappProvider {
 
     this.sessions.set(accountId, { socket, state, creds });
     this.setState(accountId, state);
+    this.logEvent(accountId, 'sessão iniciada', storedCreds ? 'credenciais carregadas' : 'novo pareamento');
 
     socket.ev.on('creds.update', () => {
       const currentCreds = socket.authState.creds;
@@ -325,6 +330,12 @@ export class WhatsappSessionManager implements WhatsappProvider {
         this.logger?.info({ accountId, phoneNumber }, 'Pareamento confirmado pelo WhatsApp');
       }
 
+      this.logEvent(
+        accountId,
+        'credenciais atualizadas',
+        registered ? `pareamento confirmado${phoneNumber ? ` (${phoneNumber})` : ''}` : 'ainda não pareado',
+      );
+
       void this.store.saveCredentials(accountId, currentCreds).catch((error: unknown) => {
         this.logger?.error({ err: error, accountId }, 'Falha ao salvar credenciais da sessão');
       });
@@ -341,6 +352,7 @@ export class WhatsappSessionManager implements WhatsappProvider {
           qrGeneratedAt: new Date().toISOString(),
           error: null,
         });
+        this.logEvent(accountId, 'QR Code gerado', 'aguardando leitura no celular');
       }
 
       if (pairingCode) {
@@ -363,6 +375,7 @@ export class WhatsappSessionManager implements WhatsappProvider {
           socketOpen: true,
           error: null,
         });
+        this.logEvent(accountId, 'conexão estabelecida', phoneNumber ?? undefined);
         void this.store
           .updateStatus(accountId, 'CONNECTED', phoneNumber)
           .catch((error: unknown) => {
@@ -409,6 +422,12 @@ export class WhatsappSessionManager implements WhatsappProvider {
         this.logger?.error(
           { accountId, statusCode: statusCode ?? null, reason: reason ?? null },
           'Sessão do WhatsApp encerrada',
+        );
+
+        this.logEvent(
+          accountId,
+          'conexão caiu',
+          `código ${statusCode ?? 'desconhecido'}${reason ? ` — ${reason}` : ''}`,
         );
 
         void this.store
@@ -498,6 +517,7 @@ export class WhatsappSessionManager implements WhatsappProvider {
       const reconnect = runtime?.creds
         ? { force: true, creds: runtime.creds }
         : { force: true };
+      this.logEvent(accountId, 'reconectando', 'mantendo o pareamento');
       void this.start(accountId, reconnect).catch((error: unknown) => {
         this.logger?.warn({ err: error, accountId }, 'Falha ao reconectar o WhatsApp');
       });
@@ -531,12 +551,23 @@ export class WhatsappSessionManager implements WhatsappProvider {
     }
   }
 
-  /**
-   * O Baileys mantém o estado em memória: não há consulta externa a fazer.
+  /** O Baileys mantém o estado em memória: não há consulta externa a fazer.
    * O método existe para que o polling do frontend funcione igual nos dois
    * provedores.
    */
   refresh(accountId: string): Promise<QrSessionState> {
+    const state = this.getState(accountId);
+    const runtime = this.sessions.get(accountId);
+
+    // `socketOpen` reflete o WebSocket real (não o evento 'open', que só
+    // acontece depois do pareamento): é o que diz se ainda dá para escanear
+    // o QR Code que está na tela.
+    const socketOpen = runtime?.socket.ws?.isOpen === true;
+
+    if (socketOpen !== state.socketOpen) {
+      this.setState(accountId, { ...state, socketOpen });
+    }
+
     return Promise.resolve(this.getState(accountId));
   }
 
@@ -676,6 +707,18 @@ export class WhatsappSessionManager implements WhatsappProvider {
       this.storageError = error instanceof Error ? error.message : String(error);
       this.logger?.warn({ err: error }, 'Não foi possível restaurar as sessões do WhatsApp');
     }
+  }
+
+  /**
+   * Registra um evento da sessão (últimos 15 por conta).
+   *
+   * É o que permite responder "onde exatamente a conexão parou?" sem depender
+   * do log do servidor: o frontend mostra esses eventos no diagnóstico.
+   */
+  private logEvent(accountId: string, event: string, detail: string | null = null): void {
+    const list = this.events.get(accountId) ?? [];
+    list.push({ at: new Date().toISOString(), event, detail });
+    this.events.set(accountId, list.slice(-15));
   }
 
   private setState(accountId: string, state: QrSessionState): void {
