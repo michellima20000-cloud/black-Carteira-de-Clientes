@@ -256,6 +256,8 @@ export class EvolutionSessionManager implements WhatsappProvider {
           qr: null,
           pairingCode: null,
           phoneNumber: status.phoneNumber ?? this.getState(accountId).phoneNumber,
+          registered: true,
+          socketOpen: true,
           error: null,
         });
 
@@ -268,6 +270,7 @@ export class EvolutionSessionManager implements WhatsappProvider {
         ...this.getState(accountId),
         status: qr ? 'AWAITING_SCAN' : 'CONNECTING',
         qr,
+        qrGeneratedAt: qr ? new Date().toISOString() : this.getState(accountId).qrGeneratedAt,
         error: null,
       });
 
@@ -279,6 +282,12 @@ export class EvolutionSessionManager implements WhatsappProvider {
       this.setState(accountId, {
         ...this.getState(accountId),
         status: 'DISCONNECTED',
+        socketOpen: false,
+        lastDisconnect: {
+          code: null,
+          reason: message,
+          at: new Date().toISOString(),
+        },
         error: message,
       });
 

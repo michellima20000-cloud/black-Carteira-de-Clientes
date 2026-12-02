@@ -31,6 +31,14 @@ export interface QrSessionState {
   storage: 'ok' | 'unavailable';
   /** Detalhe do erro de persistência (quando storage = unavailable). */
   storageError: string | null;
+  /** O WhatsApp já confirmou o pareamento deste socket. */
+  registered: boolean;
+  /** O WebSocket com o WhatsApp está aberto. */
+  socketOpen: boolean;
+  /** Última queda registrada (código e motivo) — diagnóstico de falhas. */
+  lastDisconnect: { code: number | null; reason: string | null; at: string } | null;
+  /** Quando o QR Code atual foi gerado (para saber há quanto tempo espera). */
+  qrGeneratedAt: string | null;
   updatedAt: string;
 }
 

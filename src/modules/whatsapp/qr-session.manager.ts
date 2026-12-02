@@ -47,6 +47,10 @@ export function emptyQrSessionState(
     error: null,
     storage,
     storageError,
+    registered: false,
+    socketOpen: false,
+    lastDisconnect: null,
+    qrGeneratedAt: null,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -191,13 +195,12 @@ export class WhatsappSessionManager implements WhatsappProvider {
       const message = describeError(error);
       this.logger?.error({ err: error, accountId }, 'Falha ao iniciar a sessão do WhatsApp');
       this.setState(accountId, {
+        ...this.getState(accountId),
         status: 'ERROR',
         qr: null,
         pairingCode: null,
-        phoneNumber: this.getState(accountId).phoneNumber,
         error: message,
-        storage: this.storageAvailable ? 'ok' : 'unavailable',
-        storageError: this.storageError,
+        socketOpen: false,
         updatedAt: new Date().toISOString(),
       });
       throw new AppError(500, 'WHATSAPP_QR_START_FAILED', message);
@@ -294,6 +297,10 @@ export class WhatsappSessionManager implements WhatsappProvider {
       error: null,
       storage: this.storageAvailable ? 'ok' : 'unavailable',
       storageError: this.storageError,
+      registered: false,
+      socketOpen: false,
+      lastDisconnect: null,
+      qrGeneratedAt: null,
       updatedAt: new Date().toISOString(),
     };
 
@@ -306,8 +313,16 @@ export class WhatsappSessionManager implements WhatsappProvider {
       if (runtime) runtime.creds = currentCreds;
 
       const phoneNumber = jidToPhone(currentCreds.me?.id);
-      if (phoneNumber) {
-        this.setState(accountId, { ...this.getState(accountId), phoneNumber });
+      const registered = currentCreds.registered === true;
+
+      this.setState(accountId, {
+        ...this.getState(accountId),
+        phoneNumber: phoneNumber || this.getState(accountId).phoneNumber,
+        registered,
+      });
+
+      if (registered) {
+        this.logger?.info({ accountId, phoneNumber }, 'Pareamento confirmado pelo WhatsApp');
       }
 
       void this.store.saveCredentials(accountId, currentCreds).catch((error: unknown) => {
@@ -323,6 +338,7 @@ export class WhatsappSessionManager implements WhatsappProvider {
           ...this.getState(accountId),
           status: 'AWAITING_SCAN',
           qr: update.qr,
+          qrGeneratedAt: new Date().toISOString(),
           error: null,
         });
       }
@@ -343,6 +359,8 @@ export class WhatsappSessionManager implements WhatsappProvider {
           qr: null,
           pairingCode: null,
           phoneNumber,
+          registered: true,
+          socketOpen: true,
           error: null,
         });
         void this.store
@@ -379,10 +397,19 @@ export class WhatsappSessionManager implements WhatsappProvider {
           ...this.getState(accountId),
           status: 'DISCONNECTED',
           qr: null,
+          socketOpen: false,
+          lastDisconnect: {
+            code: statusCode ?? null,
+            reason: reason ?? null,
+            at: new Date().toISOString(),
+          },
           error: errorMessage,
         });
 
-        this.logger?.error({ accountId, statusCode, reason }, 'Sessão do WhatsApp encerrada');
+        this.logger?.error(
+          { accountId, statusCode: statusCode ?? null, reason: reason ?? null },
+          'Sessão do WhatsApp encerrada',
+        );
 
         void this.store
           .updateStatus(accountId, 'DISCONNECTED')
