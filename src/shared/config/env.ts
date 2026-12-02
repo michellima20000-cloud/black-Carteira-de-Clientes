@@ -24,6 +24,18 @@ const envSchema = z.object({
   LOGIN_RATE_LIMIT_MAX: z.coerce.number().int().positive().default(5),
   LOGIN_RATE_LIMIT_WINDOW: z.string().min(1).default('1 minute'),
   API_BASE_URL: z.string().url().default('http://localhost:3000'),
+  /**
+   * Provedor do WhatsApp Web:
+   * - `baileys`: o socket roda dentro do backend (padrão, não exige infra extra).
+   * - `evolution`: o pareamento acontece num gateway Evolution Go auto-hospedado
+   *   (mesma abordagem do projeto `zap-crm-br`).
+   */
+  WHATSAPP_PROVIDER: z.enum(['baileys', 'evolution']).default('baileys'),
+  EVOLUTION_API_URL: z.string().min(1).optional(),
+  EVOLUTION_GLOBAL_API_KEY: z.string().min(1).optional(),
+  EVOLUTION_INSTANCE_PREFIX: z.string().min(1).default('crm'),
+  EVOLUTION_WEBHOOK_PUBLIC_URL: z.string().url().optional(),
+  EVOLUTION_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(15_000),
 });
 
 export type NodeEnvironment = 'development' | 'test' | 'production';
@@ -60,6 +72,14 @@ export interface AppConfig {
     timeWindow: string;
   };
   apiBaseUrl: string;
+  whatsapp: {
+    provider: 'baileys' | 'evolution';
+    evolutionApiUrl: string | undefined;
+    evolutionGlobalApiKey: string | undefined;
+    evolutionInstancePrefix: string;
+    evolutionWebhookPublicUrl: string | undefined;
+    evolutionRequestTimeoutMs: number;
+  };
 }
 
 export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -101,5 +121,13 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
       timeWindow: parsed.LOGIN_RATE_LIMIT_WINDOW,
     },
     apiBaseUrl: parsed.API_BASE_URL,
+    whatsapp: {
+      provider: parsed.WHATSAPP_PROVIDER,
+      evolutionApiUrl: parsed.EVOLUTION_API_URL,
+      evolutionGlobalApiKey: parsed.EVOLUTION_GLOBAL_API_KEY,
+      evolutionInstancePrefix: parsed.EVOLUTION_INSTANCE_PREFIX,
+      evolutionWebhookPublicUrl: parsed.EVOLUTION_WEBHOOK_PUBLIC_URL,
+      evolutionRequestTimeoutMs: parsed.EVOLUTION_REQUEST_TIMEOUT_MS,
+    },
   };
 }

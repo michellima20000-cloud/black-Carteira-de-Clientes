@@ -26,6 +26,16 @@ services:
         generateValue: true
       - key: JWT_REFRESH_SECRET
         generateValue: true
+      # Provedor do WhatsApp Web: "baileys" (padrão, sem infra extra) ou
+      # "evolution" (gateway Evolution Go auto-hospedado).
+      - key: WHATSAPP_PROVIDER
+        value: baileys
+      - key: EVOLUTION_API_URL
+        sync: false
+      - key: EVOLUTION_GLOBAL_API_KEY
+        sync: false
+      - key: EVOLUTION_WEBHOOK_PUBLIC_URL
+        sync: false
 
   - type: worker
     name: black-carteira-worker

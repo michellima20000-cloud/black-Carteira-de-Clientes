@@ -111,6 +111,49 @@ export async function ensureWhatsappConfigSchema(database: DatabaseClient): Prom
       ON DELETE CASCADE ON UPDATE CASCADE;`,
   );
 
+  // Instâncias do gateway Evolution Go (provedor alternativo de WhatsApp).
+  await run(
+    'create_evolution_instances',
+    `CREATE TABLE IF NOT EXISTS "evolution_instances" (
+      "accountId" UUID NOT NULL,
+      "remoteInstanceId" VARCHAR(120) NOT NULL,
+      "remoteInstanceName" VARCHAR(160) NOT NULL,
+      "instanceTokenEncrypted" TEXT NOT NULL,
+      "webhookSecretEncrypted" TEXT NOT NULL,
+      "status" VARCHAR(40) NOT NULL DEFAULT 'PENDING',
+      "phoneNumber" VARCHAR(24),
+      "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT "evolution_instances_pkey" PRIMARY KEY ("accountId")
+    );`,
+  );
+
+  await run(
+    'columns_evolution_instances',
+    `ALTER TABLE "evolution_instances"
+      ADD COLUMN IF NOT EXISTS "remoteInstanceId" VARCHAR(120) NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS "remoteInstanceName" VARCHAR(160) NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS "instanceTokenEncrypted" TEXT NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS "webhookSecretEncrypted" TEXT NOT NULL DEFAULT '',
+      ADD COLUMN IF NOT EXISTS "status" VARCHAR(40) NOT NULL DEFAULT 'PENDING',
+      ADD COLUMN IF NOT EXISTS "phoneNumber" VARCHAR(24),
+      ADD COLUMN IF NOT EXISTS "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      ADD COLUMN IF NOT EXISTS "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;`,
+  );
+
+  await run(
+    'index_evolution_instances_remote',
+    `CREATE INDEX IF NOT EXISTS "evolution_instances_remoteInstanceId_idx" ON "evolution_instances"("remoteInstanceId");`,
+  );
+
+  await run(
+    'fk_evolution_instances',
+    `ALTER TABLE "evolution_instances"
+      ADD CONSTRAINT "evolution_instances_accountId_fkey"
+      FOREIGN KEY ("accountId") REFERENCES "accounts"("id")
+      ON DELETE CASCADE ON UPDATE CASCADE;`,
+  );
+
   lastStatus = {
     ok: statements.every((statement) => statement.ok),
     statements,

@@ -35,6 +35,14 @@ function testConfig(): AppConfig {
     rateLimit: { max: 1_000, timeWindow: '1 minute' },
     loginRateLimit: { max: 100, timeWindow: '1 minute' },
     apiBaseUrl: 'http://localhost:3000',
+    whatsapp: {
+      provider: 'baileys',
+      evolutionApiUrl: undefined,
+      evolutionGlobalApiKey: undefined,
+      evolutionInstancePrefix: 'crm',
+      evolutionWebhookPublicUrl: undefined,
+      evolutionRequestTimeoutMs: 15_000,
+    },
   };
 }
 

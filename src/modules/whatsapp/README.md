@@ -31,3 +31,17 @@ Implementado na **Fase 5**:
   - `POST /whatsapp/config/test`: valida o access token contra a Graph API da Meta (OWNER/ADMIN).
   - `DELETE /whatsapp/config`: desconecta o WhatsApp da conta (OWNER/ADMIN).
   - O handshake do webhook compara o `hub.verify_token` com o valor descriptografado, aceitando também configurações legadas em texto puro.
+
+- **WhatsApp Web por QR Code (`WhatsappSessionManager`)**:
+  - `GET /whatsapp/qr`: estado da sessão (QR Code, status, número, persistência) + o provedor ativo.
+  - `POST /whatsapp/qr/start`: inicia a sessão e devolve o QR Code (não reinicia uma sessão já ativa — o QR em uso não é invalidado).
+  - `POST /whatsapp/qr/refresh`: gera um QR Code novo.
+  - `POST /whatsapp/qr/pair`: código de pareamento de 8 dígitos (alternativa ao QR Code, para quem não consegue usar a câmera).
+  - `POST /whatsapp/qr/disconnect`: encerra a sessão e apaga as credenciais (OWNER/ADMIN).
+  - As credenciais (Baileys) são gravadas criptografadas no Postgres (`whatsapp_sessions`), então o QR não precisa ser lido de novo a cada deploy.
+
+- **Provedor alternativo: gateway Evolution Go** (`src/modules/whatsapp/evolution/`):
+  - Mesmo contrato HTTP do QR Code, com o pareamento acontecendo no gateway (abordado do projeto `zap-crm-br`).
+  - `POST /whatsapp/evolution/webhook/:secret`: mensagens inbound do gateway.
+  - Ativado com `WHATSAPP_PROVIDER=evolution` + `EVOLUTION_API_URL` + `EVOLUTION_GLOBAL_API_KEY`.
+  - Detalhes, docker-compose do gateway e diagnóstico: `docs/whatsapp-evolution.md`.

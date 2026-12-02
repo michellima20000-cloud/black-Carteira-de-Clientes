@@ -24,6 +24,10 @@ import { registerWhatsappConfigRoutes } from '../modules/whatsapp/whatsapp-confi
 import { registerWhatsappWebhookRoutes } from '../modules/whatsapp/whatsapp-webhook.routes';
 import { WhatsappSessionManager } from '../modules/whatsapp/qr-session.manager';
 import { registerWhatsappQrRoutes } from '../modules/whatsapp/qr.routes';
+import { readEvolutionConfig } from '../modules/whatsapp/evolution/evolution.config';
+import { EvolutionSessionManager } from '../modules/whatsapp/evolution/evolution-session.manager';
+import { registerEvolutionRoutes } from '../modules/whatsapp/evolution/evolution.routes';
+import type { WhatsappProvider } from '../modules/whatsapp/whatsapp-provider.types';
 import { loadConfig, type AppConfig } from '../shared/config/env';
 import { createDatabaseClient, type DatabaseClient } from '../shared/db/prisma';
 import { ensureWhatsappConfigSchema } from '../shared/db/schema-guard';
@@ -153,6 +157,39 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     },
   });
 
+  // Provedor alternativo: gateway Evolution Go auto-hospedado (mesma
+  // abordagem do `zap-crm-br`). Só é usado quando `WHATSAPP_PROVIDER=evolution`
+  // E as variáveis do gateway estão configuradas.
+  const evolutionSessions = new EvolutionSessionManager({
+    database,
+    encryptionKey: config.encryptionKey,
+    config: readEvolutionConfig({
+      EVOLUTION_API_URL: config.whatsapp.evolutionApiUrl,
+      EVOLUTION_GLOBAL_API_KEY: config.whatsapp.evolutionGlobalApiKey,
+      EVOLUTION_INSTANCE_PREFIX: config.whatsapp.evolutionInstancePrefix,
+      EVOLUTION_WEBHOOK_PUBLIC_URL: config.whatsapp.evolutionWebhookPublicUrl,
+      EVOLUTION_REQUEST_TIMEOUT_MS: String(config.whatsapp.evolutionRequestTimeoutMs),
+      API_BASE_URL: config.apiBaseUrl,
+    }),
+    logger: {
+      info: (payload, message) => app.log.info(payload, message),
+      warn: (payload, message) => app.log.warn(payload, message),
+      error: (payload, message) => app.log.error(payload, message),
+    },
+  });
+
+  const wantsEvolution = config.whatsapp.provider === 'evolution';
+  const whatsappProvider: WhatsappProvider =
+    wantsEvolution && evolutionSessions.isAvailable()
+      ? evolutionSessions
+      : whatsappSessions;
+
+  if (wantsEvolution && !evolutionSessions.isAvailable()) {
+    app.log.warn(
+      'WHATSAPP_PROVIDER=evolution sem EVOLUTION_API_URL/EVOLUTION_GLOBAL_API_KEY — usando Baileys',
+    );
+  }
+
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof AppError) {
       return reply.code(error.statusCode).send({
@@ -215,7 +252,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   registerConversationRoutes(app, {
     database,
     queueManager,
-    directSender: (accountId, toPhone, body) => whatsappSessions.sendMessage(accountId, toPhone, body),
+    directSender: (accountId, toPhone, body) =>
+      whatsappProvider.sendMessage(accountId, toPhone, body),
   });
   registerQuickReplyRoutes(app, { database });
   registerBlocklistRoutes(app, { database });
@@ -229,7 +267,11 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     apiBaseUrl: config.apiBaseUrl,
     encryptionKey: config.encryptionKey,
   });
-  registerWhatsappQrRoutes(app, { sessions: whatsappSessions });
+  registerWhatsappQrRoutes(app, {
+    provider: whatsappProvider,
+    fallbackProvider: whatsappProvider === evolutionSessions ? whatsappSessions : evolutionSessions,
+  });
+  registerEvolutionRoutes(app, { manager: evolutionSessions });
   registerTemplateRoutes(app, { database });
   registerReactivationRoutes(app, { database, queueManager });
   registerComplianceRoutes(app, { database });
@@ -239,7 +281,10 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   }
 
   app.addHook('onReady', () => {
-    // Restaura as sessões sem bloquear o boot da API.
+    // Restaura as sessões sem bloquear o boot da API (só faz sentido quando o
+    // Baileys é o provedor ativo — no Evolution o gateway cuida da sessão).
+    if (whatsappProvider !== whatsappSessions) return;
+
     void whatsappSessions.restoreSessions().catch((error: unknown) => {
       app.log.warn({ err: error }, 'Falha ao restaurar as sessões do WhatsApp');
     });

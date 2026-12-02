@@ -80,6 +80,7 @@ model Account {
   refreshTokens        RefreshToken[]
   whatsappConfig       WhatsappConfig?
   whatsappSession      WhatsappSession?
+  evolutionInstance    EvolutionInstance?
   quickReplies         QuickReply[]
   customers            Customer[]
   sales                Sale[]
@@ -162,6 +163,23 @@ model WhatsappSession {
   account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
 
   @@map("whatsapp_sessions")
+}
+
+/// Instância do gateway Evolution Go (provedor alternativo de WhatsApp).
+model EvolutionInstance {
+  accountId               String   @id @db.Uuid
+  remoteInstanceId        String   @db.VarChar(120)
+  remoteInstanceName      String   @db.VarChar(160)
+  instanceTokenEncrypted  String   @db.Text
+  webhookSecretEncrypted  String   @db.Text
+  status                  String   @default("PENDING") @db.VarChar(40)
+  phoneNumber             String?  @db.VarChar(24)
+  createdAt               DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt               DateTime @updatedAt @db.Timestamptz(3)
+
+  account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@map("evolution_instances")
 }
 
 model Customer {

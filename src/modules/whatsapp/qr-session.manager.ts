@@ -3,6 +3,12 @@ import type { DatabaseClient } from '../../shared/db/prisma';
 import { AppError } from '../../shared/http/app-error';
 import { TenantStore } from '../../shared/db/tenant-store';
 import { WhatsappSessionStore, type WhatsappSessionRow } from './qr-session.store';
+import type {
+  QrSessionState,
+  WhatsappProvider,
+} from './whatsapp-provider.types';
+
+export type { QrSessionState, QrSessionStatus } from './whatsapp-provider.types';
 
 /**
  * O Baileys é carregado sob demanda (import dinâmico) para que uma falha
@@ -27,25 +33,21 @@ async function loadBaileys(): Promise<BaileysModule> {
   return baileysModule;
 }
 
-export type QrSessionStatus =
-  | 'IDLE'
-  | 'CONNECTING'
-  | 'AWAITING_SCAN'
-  | 'CONNECTED'
-  | 'DISCONNECTED'
-  | 'ERROR';
-
-export interface QrSessionState {
-  status: QrSessionStatus;
-  qr: string | null;
-  pairingCode: string | null;
-  phoneNumber: string | null;
-  error: string | null;
-  /** Indica se a sessão está sendo persistida no banco (ok = persistente). */
-  storage: 'ok' | 'unavailable';
-  /** Detalhe do erro de persistência (quando storage = unavailable). */
-  storageError: string | null;
-  updatedAt: string;
+/** Estado inicial de uma conta sem sessão ativa. */
+export function emptyQrSessionState(
+  storage: 'ok' | 'unavailable' = 'ok',
+  storageError: string | null = null,
+): QrSessionState {
+  return {
+    status: 'IDLE',
+    qr: null,
+    pairingCode: null,
+    phoneNumber: null,
+    error: null,
+    storage,
+    storageError,
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 interface SessionRuntime {
@@ -130,7 +132,9 @@ function createSilentLogger(): SocketLogger {
  * O usuário conecta lendo um QR Code no próprio celular (Aparelhos conectados),
  * sem precisar de conta Meta Business, token ou webhook.
  */
-export class WhatsappSessionManager {
+export class WhatsappSessionManager implements WhatsappProvider {
+  readonly name = 'baileys' as const;
+
   private readonly sessions = new Map<string, SessionRuntime>();
   private readonly states = new Map<string, QrSessionState>();
   private readonly reconnectTimers = new Map<string, NodeJS.Timeout>();
@@ -149,19 +153,19 @@ export class WhatsappSessionManager {
     this.store = new WhatsappSessionStore(options.database, options.encryptionKey);
   }
 
+  /** O Baileys roda dentro do próprio backend: está sempre disponível. */
+  isAvailable(): boolean {
+    return true;
+  }
+
   getState(accountId: string): QrSessionState {
     return (
       this.sessions.get(accountId)?.state ??
-      this.states.get(accountId) ?? {
-        status: 'IDLE',
-        qr: null,
-        pairingCode: null,
-        phoneNumber: null,
-        error: null,
-        storage: this.storageAvailable ? 'ok' : 'unavailable',
-        storageError: this.storageError,
-        updatedAt: new Date().toISOString(),
-      }
+      this.states.get(accountId) ??
+      emptyQrSessionState(
+        this.storageAvailable ? 'ok' : 'unavailable',
+        this.storageError,
+      )
     );
   }
 
@@ -468,6 +472,103 @@ export class WhatsappSessionManager {
     }
   }
 
+  /**
+   * O Baileys mantém o estado em memória: não há consulta externa a fazer.
+   * O método existe para que o polling do frontend funcione igual nos dois
+   * provedores.
+   */
+  refresh(accountId: string): Promise<QrSessionState> {
+    return Promise.resolve(this.getState(accountId));
+  }
+
+  /**
+   * Gera o código de pareamento de 8 dígitos — alternativa ao QR Code para
+   * quem não consegue usar a câmera (mesma opção do `zap-crm-br`, onde o
+   * gateway Evolution oferece `/instance/pair`).
+   *
+   * O número precisa estar no formato internacional, só dígitos
+   * (ex.: `5511999999999`).
+   */
+  async pair(accountId: string, phone: string): Promise<QrSessionState> {
+    const digits = phone.replace(/\D/g, '');
+
+    if (digits.length < 8 || digits.length > 15) {
+      throw new AppError(
+        400,
+        'WHATSAPP_PAIR_INVALID_PHONE',
+        'Informe o número do celular com DDD e código do país (só números).',
+      );
+    }
+
+    const state = await this.start(accountId);
+
+    if (state.status === 'CONNECTED') {
+      throw new AppError(
+        409,
+        'WHATSAPP_ALREADY_CONNECTED',
+        'Este WhatsApp já está conectado. Desconecte antes de parear outro número.',
+      );
+    }
+
+    const runtime = this.sessions.get(accountId);
+    if (!runtime) {
+      throw new AppError(
+        500,
+        'WHATSAPP_PAIR_FAILED',
+        'Não foi possível iniciar a sessão para gerar o código de pareamento.',
+      );
+    }
+
+    try {
+      await this.waitForSocketReady(runtime);
+      const code = await runtime.socket.requestPairingCode(digits);
+
+      this.setState(accountId, {
+        ...this.getState(accountId),
+        status: 'AWAITING_SCAN',
+        pairingCode: code,
+        error: null,
+      });
+    } catch (error) {
+      const message = describeError(error);
+      this.logger?.error({ err: error, accountId }, 'Falha ao gerar o código de pareamento');
+      this.setState(accountId, {
+        ...this.getState(accountId),
+        status: 'ERROR',
+        pairingCode: null,
+        error: message,
+      });
+      throw new AppError(500, 'WHATSAPP_PAIR_FAILED', message);
+    }
+
+    return this.getState(accountId);
+  }
+
+  /**
+   * O código de pareamento só pode ser pedido com o WebSocket já aberto —
+   * logo depois de `start()` a conexão ainda pode estar subindo, e pedir o
+   * código nesse instante falha com "Connection Closed".
+   */
+  private async waitForSocketReady(
+    runtime: SessionRuntime,
+    timeoutMs = 20_000,
+  ): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+
+    while (Date.now() < deadline) {
+      if (runtime.socket.ws?.isOpen) return;
+      await new Promise((resolve) => {
+        setTimeout(resolve, 250);
+      });
+    }
+
+    throw new AppError(
+      504,
+      'WHATSAPP_PAIR_TIMEOUT',
+      'A conexão com o WhatsApp ainda não ficou pronta. Tente novamente em alguns segundos.',
+    );
+  }
+
   async disconnect(accountId: string): Promise<void> {
     this.clearReconnectTimer(accountId);
     this.disconnecting.add(accountId);
@@ -488,16 +589,10 @@ export class WhatsappSessionManager {
     }
 
     await this.store.clear(accountId).catch(() => undefined);
-    this.setState(accountId, {
-      status: 'IDLE',
-      qr: null,
-      pairingCode: null,
-      phoneNumber: null,
-      error: null,
-      storage: this.storageAvailable ? 'ok' : 'unavailable',
-      storageError: this.storageError,
-      updatedAt: new Date().toISOString(),
-    });
+    this.setState(accountId, emptyQrSessionState(
+      this.storageAvailable ? 'ok' : 'unavailable',
+      this.storageError,
+    ));
 
     this.disconnecting.delete(accountId);
   }
