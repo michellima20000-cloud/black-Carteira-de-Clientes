@@ -3,6 +3,7 @@ import type { DatabaseClient } from '../../shared/db/prisma';
 import { AppError } from '../../shared/http/app-error';
 import { TenantStore } from '../../shared/db/tenant-store';
 import { WhatsappSessionStore, type WhatsappSessionRow } from './qr-session.store';
+import { isUsableBaileysCreds } from './qr-session.store';
 import type {
   QrSessionState,
   WhatsappProvider,
@@ -239,10 +240,27 @@ export class WhatsappSessionManager implements WhatsappProvider {
     }
 
     const baileys = await loadBaileys();
+
+    // Credenciais guardadas incompletas (`{}` ou sem `noiseKey`) não podem
+    // abrir um socket: o Baileys morre no handshake com
+    // "Cannot read properties of undefined (reading 'public')". Nesse caso a
+    // sessão é recomeçada do zero (novo QR Code) e o registro quebrado é
+    // apagado para não voltar a quebrar no próximo deploy.
+    const storedCreds = stored?.creds ?? null;
+    if (stored && !storedCreds) {
+      this.logger?.warn(
+        { accountId },
+        'Sessão salva sem credenciais completas — recomeçando com um QR Code novo',
+      );
+      await this.store.clear(accountId).catch(() => undefined);
+    }
+
     const creds: AuthenticationCreds =
-      options.creds ??
-      (stored?.creds as AuthenticationCreds | null) ??
-      baileys.initAuthCreds();
+      options.creds && isUsableBaileysCreds(options.creds)
+        ? options.creds
+        : storedCreds && isUsableBaileysCreds(storedCreds)
+          ? storedCreds
+          : baileys.initAuthCreds();
     const keys = this.store.createKeyStore(accountId, stored?.keys ?? {}, {
       convertAppStateSyncKey: (value) =>
         baileys.proto.Message.AppStateSyncKeyData.fromObject(
@@ -353,9 +371,9 @@ export class WhatsappSessionManager implements WhatsappProvider {
           ? 'Sessão encerrada no celular. Escaneie o QR Code novamente.'
           : restartRequired
             ? 'O WhatsApp pediu para reiniciar a conexão. Reconectando automaticamente...'
-            : `Conexão com o WhatsApp caiu (código ${statusCode ?? 'desconhecido'})${
-                reason ? `: ${reason}` : '. Reconectando automaticamente...'
-              }`;
+            : `Conexão com o WhatsApp caiu${
+                statusCode ? ` (código ${statusCode})` : ''
+              }${reason ? `: ${reason}` : '. Reconectando automaticamente...'}`;
 
         this.setState(accountId, {
           ...this.getState(accountId),
@@ -385,6 +403,20 @@ export class WhatsappSessionManager implements WhatsappProvider {
             qr: null,
             error:
               'O pareamento com o WhatsApp não foi concluído. Gere um novo QR Code e leia novamente no celular.',
+          });
+          void this.store.clear(accountId).catch(() => undefined);
+          this.sessions.delete(accountId);
+        } else if (!isUsableBaileysCreds(socket.authState.creds)) {
+          // A sessão morreu por credencial incompleta (o handshake do Baileys
+          // quebra com "reading 'public'"). Reconectar com a mesma credencial
+          // quebrada só repetiria a queda em loop — recomeça do zero e pede
+          // um QR Code novo.
+          this.setState(accountId, {
+            ...this.getState(accountId),
+            status: 'ERROR',
+            qr: null,
+            error:
+              'A sessão salva no servidor estava incompleta e foi reiniciada. Gere um novo QR Code para reconectar.',
           });
           void this.store.clear(accountId).catch(() => undefined);
           this.sessions.delete(accountId);

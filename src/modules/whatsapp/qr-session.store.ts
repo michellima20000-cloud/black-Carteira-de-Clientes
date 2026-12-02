@@ -38,6 +38,34 @@ function parseWithBuffers<T>(value: string): T {
 
 export type StoredSessionStatus = 'PENDING' | 'CONNECTED' | 'DISCONNECTED';
 
+/**
+ * Verifica se as credenciais guardadas podem ser usadas para abrir um socket.
+ *
+ * O Baileys exige `noiseKey` e `signedIdentityKey` (com `private` e `public`)
+ * logo no handshake: sem eles a conexão morre com
+ * "Cannot read properties of undefined (reading 'public')".
+ *
+ * Credenciais vazias (`{}`) aparecem quando a linha da sessão foi criada por
+ * uma gravação de chaves ou de status — por isso a validação é feita sempre
+ * que a sessão é carregada, e não só na gravação.
+ */
+export function isUsableBaileysCreds(value: unknown): value is AuthenticationCreds {
+  if (!value || typeof value !== 'object') return false;
+
+  const creds = value as Partial<AuthenticationCreds>;
+  const noiseKey = creds.noiseKey as { private?: unknown; public?: unknown } | undefined;
+  const identityKey = creds.signedIdentityKey as
+    | { private?: unknown; public?: unknown }
+    | undefined;
+
+  return Boolean(
+    noiseKey?.private &&
+      noiseKey?.public &&
+      identityKey?.private &&
+      identityKey?.public,
+  );
+}
+
 export interface WhatsappSessionRow {
   accountId: string;
   status: StoredSessionStatus;
@@ -86,13 +114,17 @@ export class WhatsappSessionStore {
     const row = await this.database.whatsappSession.findUnique({ where: { accountId } });
     if (!row) return null;
 
+    const creds = row.creds
+      ? parseWithBuffers<AuthenticationCreds>(decryptSecret(row.creds, this.encryptionKey))
+      : null;
+
     return {
       accountId: row.accountId,
       status: row.status as StoredSessionStatus,
       phoneNumber: row.phoneNumber,
-      creds: row.creds
-        ? parseWithBuffers<AuthenticationCreds>(decryptSecret(row.creds, this.encryptionKey))
-        : null,
+      // Credenciais incompletas (ex.: `{}`) não servem para abrir um socket —
+      // devolvidas como `null`, o que faz o gerenciador recomeçar do zero.
+      creds: isUsableBaileysCreds(creds) ? creds : null,
       keys: row.keys
         ? parseWithBuffers<Record<string, Record<string, unknown>>>(
             decryptSecret(row.keys, this.encryptionKey),
@@ -119,39 +151,37 @@ export class WhatsappSessionStore {
     });
   }
 
+  /**
+   * Grava só as chaves de sinal.
+   *
+   * Usa `updateMany` (e não `upsert`) de propósito: se a linha ainda não
+   * existe, ela NÃO é criada aqui. Criar com credenciais vazias fazia a
+   * sessão seguinte abrir com um credencial quebrado — o Baileys morria no
+   * handshake com "Cannot read properties of undefined (reading 'public')".
+   * A linha nasce em `saveCredentials`, que grava credenciais de verdade.
+   */
   async saveKeys(accountId: string, keys: Record<string, Record<string, unknown>>): Promise<void> {
     const payload = encryptSecret(stringifyWithBuffers(keys), this.encryptionKey);
 
-    await this.database.whatsappSession.upsert({
+    await this.database.whatsappSession.updateMany({
       where: { accountId },
-      create: {
-        accountId,
-        status: 'PENDING',
-        creds: this.encryptedEmptyCreds(),
-        keys: payload,
-      },
-      update: {
-        keys: payload,
-        updatedAt: new Date(),
-      },
+      data: { keys: payload, updatedAt: new Date() },
     });
   }
 
+  /**
+   * Atualiza o status da sessão sem tocar nas credenciais.
+   *
+   * Mesma razão de `saveKeys`: nunca criar a linha com credenciais vazias.
+   */
   async updateStatus(
     accountId: string,
     status: StoredSessionStatus,
     phoneNumber?: string | null,
   ): Promise<void> {
-    await this.database.whatsappSession.upsert({
+    await this.database.whatsappSession.updateMany({
       where: { accountId },
-      create: {
-        accountId,
-        status,
-        phoneNumber: phoneNumber ?? null,
-        creds: this.encryptedEmptyCreds(),
-        keys: this.encryptedEmptyKeys(),
-      },
-      update: {
+      data: {
         status,
         ...(phoneNumber ? { phoneNumber } : {}),
         updatedAt: new Date(),
@@ -227,10 +257,6 @@ export class WhatsappSessionStore {
         await saveKeys(cache);
       },
     };
-  }
-
-  private encryptedEmptyCreds(): string {
-    return encryptSecret(JSON.stringify({}), this.encryptionKey);
   }
 
   private encryptedEmptyKeys(): string {
