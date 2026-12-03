@@ -551,6 +551,11 @@ export class WhatsappSessionManager implements WhatsappProvider {
     }
   }
 
+  /** Contas com sessão ativa no processo (diagnóstico). */
+  listAccountIds(): string[] {
+    return [...new Set([...this.sessions.keys(), ...this.states.keys()])];
+  }
+
   /** O Baileys mantém o estado em memória: não há consulta externa a fazer.
    * O método existe para que o polling do frontend funcione igual nos dois
    * provedores.

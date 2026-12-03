@@ -242,7 +242,12 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
     app.log.error({ err: error }, 'Não foi possível garantir o schema de configuração do WhatsApp');
   }
 
-  registerHealthRoutes(app, { database, redis });
+  registerHealthRoutes(app, {
+    database,
+    redis,
+    whatsappProvider,
+    whatsappAccountIds: () => whatsappProvider.listAccountIds(),
+  });
   registerAuthRoutes(app, { config, database });
   registerAccountRoutes(app, { database });
   registerCustomerRoutes(app, { database });

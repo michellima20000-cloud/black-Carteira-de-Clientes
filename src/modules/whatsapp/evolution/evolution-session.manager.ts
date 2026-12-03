@@ -80,6 +80,11 @@ export class EvolutionSessionManager implements WhatsappProvider {
     return this.config !== null;
   }
 
+  /** Contas com sessão ativa no processo (diagnóstico). */
+  listAccountIds(): string[] {
+    return [...this.states.keys()];
+  }
+
   getState(accountId: string): QrSessionState {
     return this.states.get(accountId) ?? emptyQrSessionState();
   }

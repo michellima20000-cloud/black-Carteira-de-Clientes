@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { DatabaseClient } from '../../shared/db/prisma';
 import { getSchemaGuardStatus } from '../../shared/db/schema-guard';
+import type { WhatsappProvider } from '../../modules/whatsapp/whatsapp-provider.types';
 
 export interface RedisHealthClient {
   ping(): Promise<string>;
@@ -11,6 +12,10 @@ export interface RedisHealthClient {
 export interface HealthRoutesOptions {
   database: DatabaseClient;
   redis: RedisHealthClient;
+  /** Provedor de WhatsApp — usado no diagnóstico público de sessões. */
+  whatsappProvider?: WhatsappProvider | undefined;
+  /** Contas com sessão ativa no processo (diagnóstico). */
+  whatsappAccountIds?: (() => string[]) | undefined;
 }
 
 async function checkDatabase(database: DatabaseClient): Promise<'up' | 'down'> {
@@ -29,6 +34,40 @@ async function checkRedis(redis: RedisHealthClient): Promise<'up' | 'down'> {
   } catch {
     return 'down';
   }
+}
+
+/**
+ * Resumo das sessões de WhatsApp ativas no processo.
+ *
+ * Tudo mascarado (sem telefone, sem nome): serve para diagnosticar
+ * "o QR Code foi lido?" sem depender do painel.
+ */
+function summarizeSessions(
+  provider: WhatsappProvider | undefined,
+  accountIds: (() => string[]) | undefined,
+): unknown[] {
+  const ids = accountIds?.() ?? [];
+  if (!provider || ids.length === 0) return [];
+
+  return ids.slice(0, 20).map((accountId) => {
+    const state = provider.getState(accountId);
+
+    return {
+      account: `${accountId.slice(0, 8)}…`,
+      status: state.status,
+      registered: state.registered,
+      socketOpen: state.socketOpen,
+      hasQr: Boolean(state.qr),
+      qrGeneratedAt: state.qrGeneratedAt,
+      lastDisconnect: state.lastDisconnect,
+      error: state.error,
+      events: (state.events ?? []).slice(-8).map((event) => ({
+        at: event.at,
+        event: event.event,
+        detail: event.detail,
+      })),
+    };
+  });
 }
 
 export function registerHealthRoutes(app: FastifyInstance, options: HealthRoutesOptions): void {
@@ -50,6 +89,8 @@ export function registerHealthRoutes(app: FastifyInstance, options: HealthRoutes
       version: process.env.RENDER_GIT_COMMIT ?? null,
       // Diagnóstico do schema (tabelas criadas no startup).
       schema: getSchemaGuardStatus(),
+      // Diagnóstico das sessões de WhatsApp ativas (mascarado).
+      whatsapp: summarizeSessions(options.whatsappProvider, options.whatsappAccountIds),
       timestamp: new Date().toISOString(),
     });
   });

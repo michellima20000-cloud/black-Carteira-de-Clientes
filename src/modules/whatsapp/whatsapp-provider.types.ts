@@ -68,4 +68,6 @@ export interface WhatsappProvider {
   disconnect(accountId: string): Promise<void>;
   /** Envia uma mensagem. `false` quando não há sessão ativa. */
   sendMessage(accountId: string, toPhone: string, body: string): Promise<boolean>;
+  /** Contas com sessão ativa no processo (diagnóstico). */
+  listAccountIds(): string[];
 }
