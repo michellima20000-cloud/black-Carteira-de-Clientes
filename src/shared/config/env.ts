@@ -31,6 +31,14 @@ const envSchema = z.object({
    *   (mesma abordagem do projeto `zap-crm-br`).
    */
   WHATSAPP_PROVIDER: z.enum(['baileys', 'evolution']).default('baileys'),
+  /**
+   * Proxy HTTP/HTTPS para a conexão com o WhatsApp Web.
+   *
+   * O WhatsApp costuma recusar logins originados de IP de datacenter
+   * (Render, AWS, etc.) — nesse caso a conexão cai na hora (código 401).
+   * Com um proxy residencial o pareamento é aceito.
+   */
+  WHATSAPP_PROXY_URL: z.string().min(1).optional(),
   EVOLUTION_API_URL: z.string().min(1).optional(),
   EVOLUTION_GLOBAL_API_KEY: z.string().min(1).optional(),
   EVOLUTION_INSTANCE_PREFIX: z.string().min(1).default('crm'),
@@ -74,6 +82,7 @@ export interface AppConfig {
   apiBaseUrl: string;
   whatsapp: {
     provider: 'baileys' | 'evolution';
+    proxyUrl: string | undefined;
     evolutionApiUrl: string | undefined;
     evolutionGlobalApiKey: string | undefined;
     evolutionInstancePrefix: string;
@@ -123,6 +132,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     apiBaseUrl: parsed.API_BASE_URL,
     whatsapp: {
       provider: parsed.WHATSAPP_PROVIDER,
+      proxyUrl: parsed.WHATSAPP_PROXY_URL,
       evolutionApiUrl: parsed.EVOLUTION_API_URL,
       evolutionGlobalApiKey: parsed.EVOLUTION_GLOBAL_API_KEY,
       evolutionInstancePrefix: parsed.EVOLUTION_INSTANCE_PREFIX,

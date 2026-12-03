@@ -30,6 +30,10 @@ services:
       # "evolution" (gateway Evolution Go auto-hospedado).
       - key: WHATSAPP_PROVIDER
         value: baileys
+      # Proxy residencial para a conexão com o WhatsApp Web (o WhatsApp
+      # recusa login vindo de IP de datacenter).
+      - key: WHATSAPP_PROXY_URL
+        sync: false
       - key: EVOLUTION_API_URL
         sync: false
       - key: EVOLUTION_GLOBAL_API_KEY

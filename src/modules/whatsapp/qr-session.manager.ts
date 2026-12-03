@@ -1,4 +1,6 @@
 import type { AuthenticationCreds, WASocket } from '@whiskeysockets/baileys';
+import type { Agent } from 'node:https';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import type { DatabaseClient } from '../../shared/db/prisma';
 import { AppError } from '../../shared/http/app-error';
 import { TenantStore } from '../../shared/db/tenant-store';
@@ -101,6 +103,13 @@ function describeError(error: unknown): string {
 export interface WhatsappSessionManagerOptions {
   database: DatabaseClient;
   encryptionKey: string;
+  /**
+   * Proxy HTTP/HTTPS para a conexão com o WhatsApp Web.
+   *
+   * Sem isso, logins vindos de IP de datacenter (Render) são recusados pelo
+   * WhatsApp: o pareamento é aceito no celular e a conexão cai na hora.
+   */
+  proxyUrl?: string | undefined;
   logger?: {
     info: (payload: unknown, message?: string) => void;
     warn: (payload: unknown, message?: string) => void;
@@ -152,6 +161,7 @@ export class WhatsappSessionManager implements WhatsappProvider {
   private readonly store: WhatsappSessionStore;
   private readonly database: DatabaseClient;
   private readonly encryptionKey: string;
+  private readonly proxyAgent: Agent | undefined;
   private readonly logger: WhatsappSessionManagerOptions['logger'];
 
   constructor(options: WhatsappSessionManagerOptions) {
@@ -159,6 +169,11 @@ export class WhatsappSessionManager implements WhatsappProvider {
     this.encryptionKey = options.encryptionKey;
     this.logger = options.logger;
     this.store = new WhatsappSessionStore(options.database, options.encryptionKey);
+    // O `ws` aceita qualquer agente HTTP; o tipo do Baileys exige `https.Agent`,
+    // mas o `HttpsProxyAgent` cobre o contrato na prática.
+    this.proxyAgent = options.proxyUrl
+      ? (new HttpsProxyAgent(options.proxyUrl) as unknown as Agent)
+      : undefined;
   }
 
   /** O Baileys roda dentro do próprio backend: está sempre disponível. */
@@ -291,6 +306,9 @@ export class WhatsappSessionManager implements WhatsappProvider {
       connectTimeoutMs: 60_000,
       retryRequestDelayMs: 500,
       getMessage: () => Promise.resolve(undefined),
+      // Sem proxy o WhatsApp recusa o login quando o servidor está em IP de
+      // datacenter (a conexão cai assim que o celular confirma o pareamento).
+      ...(this.proxyAgent ? { agent: this.proxyAgent } : {}),
     });
 
     const state: QrSessionState = {
@@ -386,7 +404,7 @@ export class WhatsappSessionManager implements WhatsappProvider {
       if (update.connection === 'close') {
         // Desconexão solicitada pelo usuário: não é erro.
         if (this.disconnecting.has(accountId)) {
-          this.sessions.delete(accountId);
+          this.dropSession(accountId);
           return;
         }
 
@@ -435,10 +453,18 @@ export class WhatsappSessionManager implements WhatsappProvider {
           .catch(() => undefined);
 
         if (loggedOut) {
-          // Sessão encerrada no celular: limpa as credenciais para o próximo
-          // QR Code começar de um pareamento totalmente novo.
+          // Sessão encerrada no celular (ou login recusado pelo WhatsApp):
+          // limpa as credenciais para o próximo QR Code começar de um
+          // pareamento totalmente novo.
           void this.store.clear(accountId).catch(() => undefined);
-          this.sessions.delete(accountId);
+          this.setState(accountId, {
+            ...this.getState(accountId),
+            status: 'ERROR',
+            qr: null,
+            error:
+              'O WhatsApp encerrou a sessão logo após o pareamento (código 401). Isso acontece quando o servidor está em um IP bloqueado pelo WhatsApp — use um proxy residencial (WHATSAPP_PROXY_URL) ou rode o gateway Evolution em uma VPS.',
+          });
+          this.dropSession(accountId);
         } else if (restartRequired && !socket.authState.creds.registered) {
           // O pareamento não foi concluído (ex.: o celular recusou ou o
           // handshake falhou): o reinício não adianta — é preciso escanear
@@ -451,7 +477,7 @@ export class WhatsappSessionManager implements WhatsappProvider {
               'O pareamento com o WhatsApp não foi concluído. Gere um novo QR Code e leia novamente no celular.',
           });
           void this.store.clear(accountId).catch(() => undefined);
-          this.sessions.delete(accountId);
+          this.dropSession(accountId);
         } else if (!isUsableBaileysCreds(socket.authState.creds)) {
           // A sessão morreu por credencial incompleta (o handshake do Baileys
           // quebra com "reading 'public'"). Reconectar com a mesma credencial
@@ -465,7 +491,7 @@ export class WhatsappSessionManager implements WhatsappProvider {
               'A sessão salva no servidor estava incompleta e foi reiniciada. Gere um novo QR Code para reconectar.',
           });
           void this.store.clear(accountId).catch(() => undefined);
-          this.sessions.delete(accountId);
+          this.dropSession(accountId);
         } else {
           // 515 (restart required) e demais quedas: recria o socket mantendo
           // as credenciais — o pareamento é preservado e volta sozinho.
@@ -684,6 +710,7 @@ export class WhatsappSessionManager implements WhatsappProvider {
     }
 
     await this.store.clear(accountId).catch(() => undefined);
+    this.events.delete(accountId);
     this.setState(accountId, emptyQrSessionState(
       this.storageAvailable ? 'ok' : 'unavailable',
       this.storageError,
@@ -724,6 +751,20 @@ export class WhatsappSessionManager implements WhatsappProvider {
     const list = this.events.get(accountId) ?? [];
     list.push({ at: new Date().toISOString(), event, detail });
     this.events.set(accountId, list.slice(-15));
+  }
+
+  /**
+   * Encerra o socket mas mantém o estado (com o motivo da queda) em memória.
+   *
+   * Sem isso, a sessão sumia do painel junto com a explicação — e o usuário
+   * via só um "Desconectado" sem saber o motivo.
+   */
+  private dropSession(accountId: string): void {
+    const runtime = this.sessions.get(accountId);
+    if (runtime) {
+      this.states.set(accountId, runtime.state);
+    }
+    this.sessions.delete(accountId);
   }
 
   private setState(accountId: string, state: QrSessionState): void {

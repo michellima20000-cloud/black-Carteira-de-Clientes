@@ -150,6 +150,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   const whatsappSessions = new WhatsappSessionManager({
     database,
     encryptionKey: config.encryptionKey,
+    proxyUrl: config.whatsapp.proxyUrl,
     logger: {
       info: (payload, message) => app.log.info(payload, message),
       warn: (payload, message) => app.log.warn(payload, message),

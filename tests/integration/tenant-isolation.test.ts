@@ -53,6 +53,8 @@ function testConfig(databaseUrl: string): AppConfig {
     apiBaseUrl: 'http://localhost:3000',
     whatsapp: {
       provider: 'baileys',
+
+      proxyUrl: undefined,
       evolutionApiUrl: undefined,
       evolutionGlobalApiKey: undefined,
       evolutionInstancePrefix: 'crm',
