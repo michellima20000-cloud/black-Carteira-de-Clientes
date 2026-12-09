@@ -89,6 +89,11 @@ export function registerHealthRoutes(app: FastifyInstance, options: HealthRoutes
       version: process.env.RENDER_GIT_COMMIT ?? null,
       // Diagnóstico do schema (tabelas criadas no startup).
       schema: getSchemaGuardStatus(),
+      // Provedor de WhatsApp em uso (baileys ou evolution).
+      whatsappProvider: options.whatsappProvider?.name ?? null,
+      // O WhatsApp recusa o login quando o servidor está em IP de datacenter:
+      // sem proxy residencial a sessão cai logo depois do pareamento.
+      whatsappProxy: Boolean(process.env.WHATSAPP_PROXY_URL),
       // Diagnóstico das sessões de WhatsApp ativas (mascarado).
       whatsapp: summarizeSessions(options.whatsappProvider, options.whatsappAccountIds),
       timestamp: new Date().toISOString(),
