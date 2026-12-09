@@ -66,6 +66,37 @@ export function isUsableBaileysCreds(value: unknown): value is AuthenticationCre
   );
 }
 
+/**
+ * Informa se as credenciais provêm de um pareamento CONCLUÍDO.
+ *
+ * O Baileys não marca `creds.registered = true` no fluxo do QR Code — esse
+ * sinal só existe no fluxo do código de pareamento. Como referência, o
+ * `configureSuccessfulPairing` grava `me`, `account`, `signalIdentities` e
+ * `platform` (e nada mais).
+ *
+ * Detectar o pareamento por `creds.me` sozinho não funciona: no fluxo do
+ * código de pareamento o `me` é definido ANTES de o usuário confirmar o
+ * pareamento. Por isso exigimos também `account` (ou a identidade de sinal),
+ * que só existem depois do `pair-success`.
+ *
+ * Sem essa distinção, o 515 ("Stream Errored - restart required") que o
+ * WhatsApp envia logo após o pareamento — e que é o comportamento esperado —
+ * era tratado como falha: as credenciais eram apagadas e o usuário voltava
+ * para a tela de QR Code, num laço infinito.
+ */
+export function isPairedBaileysCreds(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+
+  const creds = value as Partial<AuthenticationCreds>;
+  const me = creds.me as { id?: unknown } | undefined;
+  if (!me?.id) return false;
+
+  if (creds.account) return true;
+
+  const identities = creds.signalIdentities as unknown[] | undefined;
+  return Array.isArray(identities) && identities.length > 0;
+}
+
 export interface WhatsappSessionRow {
   accountId: string;
   status: StoredSessionStatus;

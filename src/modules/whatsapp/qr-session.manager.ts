@@ -5,7 +5,7 @@ import type { DatabaseClient } from '../../shared/db/prisma';
 import { AppError } from '../../shared/http/app-error';
 import { TenantStore } from '../../shared/db/tenant-store';
 import { WhatsappSessionStore, type WhatsappSessionRow } from './qr-session.store';
-import { isUsableBaileysCreds } from './qr-session.store';
+import { isPairedBaileysCreds, isUsableBaileysCreds } from './qr-session.store';
 import type {
   QrSessionState,
   SessionEvent,
@@ -62,6 +62,14 @@ interface SessionRuntime {
   socket: WASocket;
   state: QrSessionState;
   creds: AuthenticationCreds;
+  /**
+   * O pareamento já foi confirmado pelo WhatsApp nesta sessão.
+   *
+   * Fica no runtime (e não só nas credenciais) porque o Baileys sinaliza o
+   * pareamento concluído por um `creds.update` — e é justamente esse evento
+   * que costuma chegar junto com o 515 que reinicia o socket.
+   */
+  pairingCompleted: boolean;
 }
 
 function jidToPhone(jid: string | null | undefined): string {
@@ -156,6 +164,17 @@ export class WhatsappSessionManager implements WhatsappProvider {
   private readonly events = new Map<string, SessionEvent[]>();
   private readonly reconnectTimers = new Map<string, NodeJS.Timeout>();
   private readonly disconnecting = new Set<string>();
+  /**
+   * Socket encerrado de propósito (para gerar um QR Code novo).
+   *
+   * Sem esta marca, o encerramento intentional era lido como uma queda e
+   * disparava reconexão automática — que gerava outro QR Code, que derrubava
+   * o socket outra vez, num laço de 5 em 5 segundos (o QR nunca ficava
+   * estável o bastante para ser escaneado).
+   */
+  private readonly restarting = new Set<string>();
+  /** Gravações de credenciais em andamento (evita corrida com a limpeza). */
+  private readonly pendingSaves = new Map<string, Promise<void>>();
   private storageAvailable = true;
   private storageError: string | null = null;
   private readonly store: WhatsappSessionStore;
@@ -241,10 +260,15 @@ export class WhatsappSessionManager implements WhatsappProvider {
 
     if (existing) {
       this.clearReconnectTimer(accountId);
+      // O socket anterior é encerrado de propósito: a queda não deve
+      // disparar reconexão automática (o novo socket assume daqui em diante).
+      this.restarting.add(accountId);
       try {
         existing.socket.end(undefined);
       } catch {
         // Ignora erros ao encerrar a sessão anterior
+      } finally {
+        this.restarting.delete(accountId);
       }
       this.sessions.delete(accountId);
     }
@@ -269,7 +293,15 @@ export class WhatsappSessionManager implements WhatsappProvider {
     // sessão é recomeçada do zero (novo QR Code) e o registro quebrado é
     // apagado para não voltar a quebrar no próximo deploy.
     const storedCreds = stored?.creds ?? null;
-    if (stored && !storedCreds) {
+
+    // A sessão pode ser reaberta com as credenciais já atualizadas em memória
+    // (reconexão após o 515 do pareamento) — elas são mais novas do que a
+    // cópia guardada no banco.
+    const reusableCreds =
+      (options.creds && isUsableBaileysCreds(options.creds) ? options.creds : null) ??
+      (storedCreds && isUsableBaileysCreds(storedCreds) ? storedCreds : null);
+
+    if (stored && !storedCreds && !reusableCreds) {
       this.logger?.warn(
         { accountId },
         'Sessão salva sem credenciais completas — recomeçando com um QR Code novo',
@@ -277,12 +309,10 @@ export class WhatsappSessionManager implements WhatsappProvider {
       await this.store.clear(accountId).catch(() => undefined);
     }
 
-    const creds: AuthenticationCreds =
-      options.creds && isUsableBaileysCreds(options.creds)
-        ? options.creds
-        : storedCreds && isUsableBaileysCreds(storedCreds)
-          ? storedCreds
-          : baileys.initAuthCreds();
+    const creds: AuthenticationCreds = reusableCreds ?? baileys.initAuthCreds();
+    // O pareamento só é considerado concluído quando o WhatsApp confirma —
+    // é isso que permite reiniciar o socket depois do 515 pós-pareamento.
+    const pairingCompleted = isPairedBaileysCreds(creds);
     const keys = this.store.createKeyStore(accountId, stored?.keys ?? {}, {
       convertAppStateSyncKey: (value) =>
         baileys.proto.Message.AppStateSyncKeyData.fromObject(
@@ -319,24 +349,46 @@ export class WhatsappSessionManager implements WhatsappProvider {
       error: null,
       storage: this.storageAvailable ? 'ok' : 'unavailable',
       storageError: this.storageError,
-      registered: false,
+      registered: pairingCompleted,
       socketOpen: false,
       lastDisconnect: null,
       qrGeneratedAt: null,
       updatedAt: new Date().toISOString(),
     };
 
-    this.sessions.set(accountId, { socket, state, creds });
+    this.sessions.set(accountId, { socket, state, creds, pairingCompleted });
     this.setState(accountId, state);
-    this.logEvent(accountId, 'sessão iniciada', storedCreds ? 'credenciais carregadas' : 'novo pareamento');
+    this.logEvent(
+      accountId,
+      'sessão iniciada',
+      pairingCompleted
+        ? 'pareamento anterior restaurado'
+        : storedCreds
+          ? 'credenciais carregadas'
+          : 'novo pareamento',
+    );
 
     socket.ev.on('creds.update', () => {
       const currentCreds = socket.authState.creds;
       const runtime = this.sessions.get(accountId);
-      if (runtime) runtime.creds = currentCreds;
+
+      if (runtime) {
+        runtime.creds = currentCreds;
+      }
+
+      // O Baileys não marca `registered = true` no fluxo do QR Code: quem
+      // confirma o pareamento é o `account`/`signalIdentities` gravados pelo
+      // `configureSuccessfulPairing`. Sem isso, o pareamento bem-sucedido era
+      // lido como "ainda não pareado" e o 515 seguinte apagava a sessão.
+      const paired =
+        currentCreds.registered === true || isPairedBaileysCreds(currentCreds);
+
+      if (runtime && paired) {
+        runtime.pairingCompleted = true;
+      }
 
       const phoneNumber = jidToPhone(currentCreds.me?.id);
-      const registered = currentCreds.registered === true;
+      const registered = paired;
 
       this.setState(accountId, {
         ...this.getState(accountId),
@@ -354,9 +406,10 @@ export class WhatsappSessionManager implements WhatsappProvider {
         registered ? `pareamento confirmado${phoneNumber ? ` (${phoneNumber})` : ''}` : 'ainda não pareado',
       );
 
-      void this.store.saveCredentials(accountId, currentCreds).catch((error: unknown) => {
+      const save = this.store.saveCredentials(accountId, currentCreds).catch((error: unknown) => {
         this.logger?.error({ err: error, accountId }, 'Falha ao salvar credenciais da sessão');
       });
+      this.pendingSaves.set(accountId, save);
     });
 
     socket.ev.on('connection.update', (update) => {
@@ -408,6 +461,12 @@ export class WhatsappSessionManager implements WhatsappProvider {
           return;
         }
 
+        // Socket encerrado de propósito para gerar um QR Code novo: não é
+        // queda e não deve disparar reconexão automática.
+        if (this.restarting.has(accountId)) {
+          return;
+        }
+
         const disconnect = update.lastDisconnect as
           | { error?: { output?: { statusCode?: number }; message?: string } }
           | undefined;
@@ -416,17 +475,30 @@ export class WhatsappSessionManager implements WhatsappProvider {
         const loggedOut = statusCode === baileys.DisconnectReason.loggedOut;
         const restartRequired = statusCode === baileys.DisconnectReason.restartRequired;
 
+        const runtime = this.sessions.get(accountId);
+        const pairingCompleted =
+          runtime?.pairingCompleted === true || isPairedBaileysCreds(socket.authState.creds);
+
+        // O 515 ("Stream Errored - restart required") que chega logo depois do
+        // `pair-success` é o passo normal do Baileys: o pareamento foi
+        // aceito e o socket precisa ser reaberto com as credenciais já
+        // atualizadas. Tratar isso como falha apagava a sessão e devolvia o
+        // usuário para a tela de QR Code num laço infinito.
+        const expectedRestart = restartRequired && pairingCompleted;
+
         const errorMessage = loggedOut
           ? 'Sessão encerrada no celular. Escaneie o QR Code novamente.'
-          : restartRequired
-            ? 'O WhatsApp pediu para reiniciar a conexão. Reconectando automaticamente...'
-            : `Conexão com o WhatsApp caiu${
-                statusCode ? ` (código ${statusCode})` : ''
-              }${reason ? `: ${reason}` : '. Reconectando automaticamente...'}`;
+          : expectedRestart
+            ? 'Pareamento concluído — o WhatsApp pediu para reiniciar a conexão. Reconectando automaticamente...'
+            : restartRequired
+              ? 'O WhatsApp pediu para reiniciar a conexão. Reconectando automaticamente...'
+              : `Conexão com o WhatsApp caiu${
+                  statusCode ? ` (código ${statusCode})` : ''
+                }${reason ? `: ${reason}` : '. Reconectando automaticamente...'}`;
 
         this.setState(accountId, {
           ...this.getState(accountId),
-          status: 'DISCONNECTED',
+          status: expectedRestart ? 'CONNECTING' : 'DISCONNECTED',
           qr: null,
           socketOpen: false,
           lastDisconnect: {
@@ -434,29 +506,38 @@ export class WhatsappSessionManager implements WhatsappProvider {
             reason: reason ?? null,
             at: new Date().toISOString(),
           },
-          error: errorMessage,
+          error: expectedRestart ? null : errorMessage,
         });
 
         this.logger?.error(
-          { accountId, statusCode: statusCode ?? null, reason: reason ?? null },
+          {
+            accountId,
+            statusCode: statusCode ?? null,
+            reason: reason ?? null,
+            pairingCompleted,
+          },
           'Sessão do WhatsApp encerrada',
         );
 
         this.logEvent(
           accountId,
-          'conexão caiu',
-          `código ${statusCode ?? 'desconhecido'}${reason ? ` — ${reason}` : ''}`,
+          expectedRestart ? 'pareamento concluído, reiniciando' : 'conexão caiu',
+          expectedRestart
+            ? 'código 515 — reinício esperado logo após o pareamento'
+            : `código ${statusCode ?? 'desconhecido'}${reason ? ` — ${reason}` : ''}`,
         );
 
-        void this.store
-          .updateStatus(accountId, 'DISCONNECTED')
-          .catch(() => undefined);
+        if (!expectedRestart) {
+          void this.store
+            .updateStatus(accountId, 'DISCONNECTED')
+            .catch(() => undefined);
+        }
 
         if (loggedOut) {
           // Sessão encerrada no celular (ou login recusado pelo WhatsApp):
           // limpa as credenciais para o próximo QR Code começar de um
           // pareamento totalmente novo.
-          void this.store.clear(accountId).catch(() => undefined);
+          void this.clearStoredSession(accountId);
           this.setState(accountId, {
             ...this.getState(accountId),
             status: 'ERROR',
@@ -465,7 +546,7 @@ export class WhatsappSessionManager implements WhatsappProvider {
               'O WhatsApp encerrou a sessão logo após o pareamento (código 401). Isso acontece quando o servidor está em um IP bloqueado pelo WhatsApp — use um proxy residencial (WHATSAPP_PROXY_URL) ou rode o gateway Evolution em uma VPS.',
           });
           this.dropSession(accountId);
-        } else if (restartRequired && !socket.authState.creds.registered) {
+        } else if (restartRequired && !pairingCompleted) {
           // O pareamento não foi concluído (ex.: o celular recusou ou o
           // handshake falhou): o reinício não adianta — é preciso escanear
           // um QR Code novo.
@@ -476,7 +557,7 @@ export class WhatsappSessionManager implements WhatsappProvider {
             error:
               'O pareamento com o WhatsApp não foi concluído. Gere um novo QR Code e leia novamente no celular.',
           });
-          void this.store.clear(accountId).catch(() => undefined);
+          void this.clearStoredSession(accountId);
           this.dropSession(accountId);
         } else if (!isUsableBaileysCreds(socket.authState.creds)) {
           // A sessão morreu por credencial incompleta (o handshake do Baileys
@@ -490,7 +571,7 @@ export class WhatsappSessionManager implements WhatsappProvider {
             error:
               'A sessão salva no servidor estava incompleta e foi reiniciada. Gere um novo QR Code para reconectar.',
           });
-          void this.store.clear(accountId).catch(() => undefined);
+          void this.clearStoredSession(accountId);
           this.dropSession(accountId);
         } else {
           // 515 (restart required) e demais quedas: recria o socket mantendo
@@ -540,9 +621,14 @@ export class WhatsappSessionManager implements WhatsappProvider {
     const timer = setTimeout(() => {
       this.reconnectTimers.delete(accountId);
       const runtime = this.sessions.get(accountId);
-      const reconnect = runtime?.creds
-        ? { force: true, creds: runtime.creds }
-        : { force: true };
+
+      // Usa as credenciais mais recentes do socket: o Baileys atualiza o
+      // objeto `authState.creds` in-place durante o pareamento, e é nele que
+      // ficam o `me`/`account` que transformam a reconexão em um LOGIN (sem
+      // pedir QR Code de novo). Recarregar só do banco perderia esse estado.
+      const latestCreds = runtime?.socket.authState?.creds ?? runtime?.creds;
+      const reconnect = latestCreds ? { force: true, creds: latestCreds } : { force: true };
+
       this.logEvent(accountId, 'reconectando', 'mantendo o pareamento');
       void this.start(accountId, reconnect).catch((error: unknown) => {
         this.logger?.warn({ err: error, accountId }, 'Falha ao reconectar o WhatsApp');
@@ -551,6 +637,22 @@ export class WhatsappSessionManager implements WhatsappProvider {
 
     timer.unref?.();
     this.reconnectTimers.set(accountId, timer);
+  }
+
+  /**
+   * Apaga a sessão guardada no banco.
+   *
+   * Aguarda a gravação de credenciais que estiver em andamento: sem isso a
+   * limpeza podia ser sobrescrita pela gravação e a sessão voltava quebrada
+   * (o Baileys morria no handshake com "reading 'public'").
+   */
+  private async clearStoredSession(accountId: string): Promise<void> {
+    const pending = this.pendingSaves.get(accountId);
+    if (pending) {
+      await pending.catch(() => undefined);
+      this.pendingSaves.delete(accountId);
+    }
+    await this.store.clear(accountId).catch(() => undefined);
   }
 
   private clearReconnectTimer(accountId: string): void {
@@ -709,7 +811,7 @@ export class WhatsappSessionManager implements WhatsappProvider {
       this.sessions.delete(accountId);
     }
 
-    await this.store.clear(accountId).catch(() => undefined);
+    await this.clearStoredSession(accountId);
     this.events.delete(accountId);
     this.setState(accountId, emptyQrSessionState(
       this.storageAvailable ? 'ok' : 'unavailable',
