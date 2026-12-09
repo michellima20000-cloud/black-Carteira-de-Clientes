@@ -345,7 +345,9 @@ export class WhatsappSessionManager implements WhatsappProvider {
       status: 'CONNECTING',
       qr: null,
       pairingCode: null,
-      phoneNumber: stored?.phoneNumber ?? null,
+      // O número vem do banco ou das credenciais do pareamento — assim ele
+      // não some na reconexão logo após o pareamento.
+      phoneNumber: stored?.phoneNumber ?? (jidToPhone(creds.me?.id) || null),
       error: null,
       storage: this.storageAvailable ? 'ok' : 'unavailable',
       storageError: this.storageError,
